@@ -12,6 +12,12 @@ class AppFonts {
     fontWeight: FontWeight.w700,
   );
 
+  static const TextStyle body = TextStyle(
+    fontFamily: fontFamily,
+    fontSize: 14.0,
+    fontWeight: FontWeight.w400,
+  );
+
   static const TextStyle caption = TextStyle(
     fontFamily: fontFamily,
     fontSize: 12.0,

@@ -1,6 +1,9 @@
 import 'dart:async';
+import 'dart:developer' as developer;
 
+import 'package:cropdoc/models/prediction_report.dart';
 import 'package:cropdoc/screens/scan_stages/results_stage.dart';
+import 'package:cropdoc/services/api_client.dart';
 import 'package:cropdoc/services/auth_service.dart';
 import 'package:cropdoc/themes/app_colors.dart';
 import 'package:cropdoc/themes/app_fonts.dart';
@@ -35,19 +38,28 @@ class _HistoryState extends ConsumerState<History> {
     });
     try {
       final response = await ref.read(apiClientProvider).getPredictions();
-      final content = response is Map ? response['content'] : null;
+      final payload = response is Map && response['data'] is Map
+          ? response['data'] as Map
+          : response;
+      final content = payload is Map ? payload['content'] : null;
       final records = content is List
           ? content
                 .whereType<Map>()
                 .map(_ScanRecord.fromJson)
                 .toList(growable: false)
-          : const <_ScanRecord>[];
+          : <_ScanRecord>[];
       if (!mounted) return;
       setState(() {
         _scans = records;
         _isLoading = false;
       });
-    } catch (_) {
+    } catch (error, stackTrace) {
+      developer.log(
+        'Could not load scan history from the API.',
+        name: 'cropdoc.history',
+        error: error,
+        stackTrace: stackTrace,
+      );
       if (!mounted) return;
       setState(() {
         _error = 'Could not load scan history. Please try again.';
@@ -159,12 +171,34 @@ class _HistoryState extends ConsumerState<History> {
                   )
                 : scans.isEmpty
                 ? Center(
-                    child: Text(
-                      'No scans in this category yet.',
-                      style: AppFonts.caption.copyWith(
-                        color: AppColors.muted,
-                        fontSize: 14,
-                      ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.history_rounded,
+                          size: 54,
+                          color: AppColors.primary,
+                        ),
+                        const SizedBox(height: 18),
+                        Text(
+                          'No previous records',
+                          textAlign: TextAlign.center,
+                          style: AppFonts.screenTitle.copyWith(
+                            color: AppColors.primary,
+                            fontSize: 20,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        Text(
+                          'Scan crops to view here',
+                          textAlign: TextAlign.center,
+                          style: AppFonts.caption.copyWith(
+                            color: AppColors.primary,
+                            fontSize: 14,
+                            // fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ],
                     ),
                   )
                 : ListView.separated(
@@ -183,31 +217,136 @@ class _HistoryState extends ConsumerState<History> {
     );
   }
 
-  Future<void> _showReport(_ScanRecord record) =>
-      Navigator.of(context).push<void>(
-        MaterialPageRoute<void>(
-          builder: (context) => Scaffold(
-            backgroundColor: AppColors.background,
-            appBar: AppBar(
-              backgroundColor: AppColors.background,
-              foregroundColor: AppColors.primary,
-              title: Text(
-                'Scan report',
-                style: AppFonts.button.copyWith(
-                  color: AppColors.primary,
-                  fontSize: 16,
-                ),
-              ),
-              centerTitle: true,
-            ),
-            body: ResultsStage(
-              imagePath: null,
-              imageUrl: record.imageUrl,
-              prediction: record.prediction,
+  Future<void> _showReport(_ScanRecord record) async {
+    var reportRecord = record;
+    if (record.id != null) {
+      try {
+        final response = await ref
+            .read(apiClientProvider)
+            .getPrediction(record.id!);
+        final responseMap = response is Map
+            ? response['data'] is Map
+                  ? response['data'] as Map
+                  : response
+            : null;
+        if (responseMap is! Map) {
+          throw const FormatException(
+            'The prediction detail response was not an object.',
+          );
+        }
+        reportRecord = _ScanRecord.fromJson(responseMap, fallbackId: record.id);
+      } catch (error, stackTrace) {
+        developer.log(
+          'Could not load prediction details for ${record.id}.',
+          name: 'cropdoc.history',
+          error: error,
+          stackTrace: stackTrace,
+        );
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Could not refresh report details. Showing available information.',
             ),
           ),
+        );
+      }
+    }
+
+    if (!mounted) return;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (reportContext) => Scaffold(
+          backgroundColor: AppColors.background,
+          appBar: AppBar(
+            backgroundColor: AppColors.background,
+            foregroundColor: AppColors.primary,
+            leading: IconButton(
+              tooltip: 'Back',
+              onPressed: () => Navigator.of(reportContext).pop(),
+              icon: const Icon(Icons.arrow_back_rounded),
+            ),
+            title: Text(
+              'Report',
+              style: AppFonts.button.copyWith(
+                color: AppColors.primary,
+                fontSize: 16,
+              ),
+            ),
+            centerTitle: true,
+            actions: [
+              IconButton(
+                tooltip: 'Delete report',
+                onPressed: () => _confirmDelete(reportRecord),
+                icon: const Icon(Icons.delete_outline_rounded),
+              ),
+            ],
+          ),
+          body: ResultsStage(
+            imagePath: null,
+            imageUrl: reportRecord.imageUrl,
+            prediction: reportRecord.prediction,
+            isSaved: true,
+          ),
+        ),
+      ),
+    );
+    if (mounted) await _loadHistory();
+  }
+
+  Future<void> _confirmDelete(_ScanRecord record) async {
+    final id = record.id;
+    if (id == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('This report has no ID and cannot be deleted.'),
         ),
       );
+      return;
+    }
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: AppColors.background,
+        title: const Text('Delete report?'),
+        content: const Text('This report will be removed from your history.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text(
+              'Delete',
+              style: TextStyle(color: AppColors.error),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    try {
+      await ref.read(apiClientProvider).deletePrediction(id);
+      if (!mounted) return;
+      Navigator.of(context).pop();
+      await _loadHistory();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('Report deleted.')));
+    } catch (error, stackTrace) {
+      developer.log(
+        'Could not delete prediction $id.',
+        name: 'cropdoc.history',
+        error: error,
+        stackTrace: stackTrace,
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not delete report: $error')),
+      );
+    }
+  }
 }
 
 enum _HistoryFilter { all, unhealthy, healthy }
@@ -215,6 +354,7 @@ enum _HistoryFilter { all, unhealthy, healthy }
 enum _ScanStatus { unhealthy, healthy }
 
 class _ScanRecord {
+  final String? id;
   final String plantName;
   final _ScanStatus status;
   final DateTime? createdAt;
@@ -222,6 +362,7 @@ class _ScanRecord {
   final Map<String, Object?> prediction;
 
   const _ScanRecord({
+    required this.id,
     required this.plantName,
     required this.status,
     required this.createdAt,
@@ -229,37 +370,79 @@ class _ScanRecord {
     required this.prediction,
   });
 
-  factory _ScanRecord.fromJson(Map<dynamic, dynamic> json) {
-    final disease = json['predictedDisease'] is String
-        ? json['predictedDisease'] as String
-        : 'Unknown result';
-    final crop = json['crop'] is String ? json['crop'] as String : 'Plant';
+  factory _ScanRecord.fromJson(
+    Map<dynamic, dynamic> json, {
+    String? fallbackId,
+  }) {
+    final prediction = _predictionPayload(json);
+    final report = PredictionReport.fromJson(prediction);
     final statusValue = json['status'] is String
         ? (json['status'] as String).toLowerCase()
         : '';
-    final healthy =
-        disease.toLowerCase().contains('healthy') || statusValue == 'healthy';
+    final healthy = report.isHealthy || statusValue == 'healthy';
     final createdAtValue = json['createdAt'];
     return _ScanRecord(
-      plantName: '$crop - $disease',
+      id: _readId(json) ?? fallbackId,
+      plantName: '${report.crop} - ${report.disease}',
       status: healthy ? _ScanStatus.healthy : _ScanStatus.unhealthy,
       createdAt: createdAtValue is String
           ? DateTime.tryParse(createdAtValue)
           : null,
-      imageUrl: _readImageUrl(json),
-      prediction: json.map((key, value) => MapEntry(key.toString(), value)),
+      imageUrl: _readImageUrl(json) ?? _readImageUrl(prediction),
+      prediction: prediction,
     );
   }
 
-  static String? _readImageUrl(Map<dynamic, dynamic> json) {
-    for (final key in ['imageUrl', 'imageURL', 'image_url', 'image']) {
+  static String? _readId(Map<dynamic, dynamic> json) {
+    for (final key in ['id', 'predictionId', 'prediction_id', '_id']) {
       final value = json[key];
-      if (value is! String) continue;
-      final uri = Uri.tryParse(value);
-      if (uri != null &&
-          (uri.scheme == 'https' || uri.scheme == 'http') &&
-          uri.host.isNotEmpty) {
-        return uri.toString();
+      if (value is String && value.trim().isNotEmpty) return value.trim();
+      if (value is num) return value.toString();
+    }
+    return null;
+  }
+
+  static Map<String, Object?> _predictionPayload(Map<dynamic, dynamic> json) {
+    final root = json.map((key, value) => MapEntry(key.toString(), value));
+    for (final key in ['prediction', 'result', 'data']) {
+      final nested = root[key];
+      if (nested is! Map) continue;
+      final nestedMap = nested.map(
+        (nestedKey, nestedValue) => MapEntry(nestedKey.toString(), nestedValue),
+      );
+      return {
+        ...root,
+        ...nestedMap,
+        'id': root['id'] ?? nestedMap['id'],
+        'imageUrl': root['imageUrl'] ?? nestedMap['imageUrl'],
+        'prediction': nestedMap,
+      };
+    }
+    return root;
+  }
+
+  static String? _readImageUrl(Map<dynamic, dynamic> json) {
+    for (final key in [
+      'imageUrl',
+      'imageURL',
+      'image_url',
+      'image',
+      'thumbnailUrl',
+      'thumbnail_url',
+    ]) {
+      final value = json[key];
+      if (value is! String || value.trim().isEmpty) continue;
+      final raw = value.trim();
+      final uri = Uri.tryParse(raw);
+      if (uri == null) continue;
+      if (uri.scheme == 'https' || uri.scheme == 'http') {
+        if (uri.host.isNotEmpty) return uri.toString();
+        continue;
+      }
+      if (raw.startsWith('/')) {
+        return Uri.parse(ApiClient.defaultBaseUrl)
+            .resolve(raw.substring(1))
+            .toString();
       }
     }
     return null;

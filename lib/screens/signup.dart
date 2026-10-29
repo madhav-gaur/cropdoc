@@ -11,7 +11,6 @@ import 'package:cropdoc/themes/app_fonts.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_svg/flutter_svg.dart';
-import 'package:google_sign_in/google_sign_in.dart';
 import 'package:go_router/go_router.dart';
 
 class Signup extends ConsumerStatefulWidget {
@@ -48,19 +47,25 @@ class _SignupState extends ConsumerState<Signup> {
     });
 
     try {
-      await ref
-          .read(authServiceProvider)
-          .register(
-            fullName: _nameController.text,
-            email: _emailController.text,
+      final authService = ref.read(authServiceProvider);
+      // Send OTP to email. Account registration will be completed after OTP is verified.
+      await authService.sendOtp(email: _emailController.text);
+      if (mounted) {
+        context.push(
+          AppRoutes.otpVerification,
+          extra: RegistrationData(
+            fullName: _nameController.text.trim(),
+            email: _emailController.text.trim(),
             password: _passwordController.text,
-          );
-      if (mounted) context.go(AppRoutes.home);
+          ),
+        );
+      }
     } catch (error, stackTrace) {
       developer.log(
-        'Failed to create the user account or save its profile.',
+        'Failed to send registration OTP.',
         error: error,
         stackTrace: stackTrace,
+        name: 'cropdoc.auth',
       );
       if (mounted) {
         setState(() {
@@ -69,56 +74,7 @@ class _SignupState extends ConsumerState<Signup> {
             AuthServiceException(:final message) => message,
             TimeoutException() =>
               'The server took too long to respond. Please try again.',
-            _ => 'Could not create your account. Please try again.',
-          };
-        });
-      }
-    } finally {
-      if (mounted) setState(() => _isLoading = false);
-    }
-  }
-
-  Future<void> _handleGoogleSignIn() async {
-    if (_isLoading) return;
-    setState(() {
-      _isLoading = true;
-      _error = null;
-    });
-
-    try {
-      await ref.read(authServiceProvider).signInWithGoogle();
-      if (mounted) context.go(AppRoutes.home);
-    } on GoogleSignInException catch (error, stackTrace) {
-      developer.log(
-        'Google sign-in stopped during registration: code=${error.code} '
-        'description=${error.description ?? '<none>'}',
-        stackTrace: stackTrace,
-        name: 'cropdoc.auth',
-        level: 1000,
-      );
-      if (mounted) {
-        setState(() {
-          _error = error.code == GoogleSignInExceptionCode.canceled
-              ? 'Google sign-in did not complete. Check the Android OAuth package name and SHA-1.'
-              : 'Google sign-in failed: ${error.description ?? error.code.name}';
-        });
-      }
-    } catch (error, stackTrace) {
-      developer.log(
-        'Google sign-in failed during registration.',
-        error: error,
-        stackTrace: stackTrace,
-        name: 'cropdoc.auth',
-        level: 1000,
-      );
-      if (mounted) {
-        setState(() {
-          _error = switch (error) {
-            ApiException(:final message) => message,
-            AuthServiceException(:final message) => message,
-            TimeoutException() =>
-              'The server took too long to respond. Please try again.',
-            _ => 'Could not sign in with Google. Please try again.',
+            _ => 'Could not send verification code. Please try again.',
           };
         });
       }
@@ -272,12 +228,6 @@ class _SignupState extends ConsumerState<Signup> {
                           label: 'Register',
                           onPressed: _handleSignUp,
                           isLoading: _isLoading,
-                        ),
-                        const SizedBox(height: 12),
-                        GoogleSignInButton(
-                          onPressed: _handleGoogleSignIn,
-                          isLoading: _isLoading,
-                          label: 'Sign In with Google',
                         ),
                         const SizedBox(height: 16),
                         Text(

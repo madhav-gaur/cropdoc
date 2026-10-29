@@ -100,6 +100,61 @@ class _HomeState extends ConsumerState<Home> {
     }
   }
 
+  Future<void> _selectSuggestion(_SuggestionData item) async {
+    if (item.cropId == null) {
+      setState(() => _selectedDetail = item);
+      return;
+    }
+
+    try {
+      final response = await ref.read(apiClientProvider).getCrop(item.cropId!);
+      final cropJson = response is Map
+          ? response['crop'] is Map
+                ? response['crop'] as Map
+                : response['data'] is Map
+                ? response['data'] as Map
+                : response
+          : null;
+      if (cropJson is! Map) {
+        throw const FormatException(
+          'The crop detail response was not an object.',
+        );
+      }
+      final crop = _CropInfo.fromJson(cropJson);
+      if (!mounted) return;
+      setState(() {
+        _selectedDetail = _SuggestionData(
+          title: item.title,
+          imageUrl: crop.imageUrl ?? item.imageUrl,
+          description: crop.description.isEmpty
+              ? item.description
+              : crop.description,
+          sectionTitle: item.sectionTitle,
+          points:
+              item.sectionTitle == 'Crop care' && crop.preventiveTips.isNotEmpty
+              ? crop.preventiveTips
+              : item.points,
+          cropId: item.cropId,
+        );
+      });
+    } catch (error, stackTrace) {
+      developer.log(
+        'Could not load crop details for ${item.cropId}.',
+        error: error,
+        stackTrace: stackTrace,
+      );
+      if (!mounted) return;
+      setState(() => _selectedDetail = item);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Could not refresh crop details. Showing available information.',
+          ),
+        ),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final selectedDetail = _selectedDetail;
@@ -314,14 +369,14 @@ class _HomeState extends ConsumerState<Home> {
                 title: 'Common Diseases',
                 items: diseaseItems,
                 isLoading: _isLoadingCrops,
-                onSelect: (item) => setState(() => _selectedDetail = item),
+                onSelect: _selectSuggestion,
               ),
               const SizedBox(height: 14),
               _SuggestionSection(
                 title: 'Gardening Tips',
                 items: tipItems,
                 isLoading: _isLoadingCrops,
-                onSelect: (item) => setState(() => _selectedDetail = item),
+                onSelect: _selectSuggestion,
               ),
             ],
           ),
@@ -343,6 +398,7 @@ class _HomeState extends ConsumerState<Home> {
             description: crop.description.isEmpty ? null : crop.description,
             sectionTitle: 'Prevention for ${crop.name}',
             points: crop.preventiveTips,
+            cropId: crop.id,
           ),
     ];
   }
@@ -361,6 +417,7 @@ class _HomeState extends ConsumerState<Home> {
             description: crop.description.isEmpty ? null : crop.description,
             sectionTitle: 'Crop care',
             points: crop.preventiveTips,
+            cropId: crop.id,
           ),
     ];
   }
@@ -382,7 +439,7 @@ class _SuggestionSection extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      // margin: const EdgeInsets.symmetric(horizontal: 16),
+      margin: const EdgeInsets.symmetric(horizontal: 16),
       padding: const EdgeInsets.fromLTRB(10, 12, 0, 12),
       decoration: BoxDecoration(
         color: Colors.white.withValues(alpha: .92),
@@ -533,6 +590,7 @@ class _SuggestionData {
   final String? description;
   final String sectionTitle;
   final List<String> points;
+  final String? cropId;
 
   const _SuggestionData({
     required this.title,
@@ -540,10 +598,12 @@ class _SuggestionData {
     required this.description,
     required this.sectionTitle,
     required this.points,
+    this.cropId,
   });
 }
 
 class _CropInfo {
+  final String? id;
   final String name;
   final String? imageUrl;
   final String description;
@@ -551,6 +611,7 @@ class _CropInfo {
   final List<String> preventiveTips;
 
   const _CropInfo({
+    required this.id,
     required this.name,
     required this.imageUrl,
     required this.description,
@@ -559,6 +620,7 @@ class _CropInfo {
   });
 
   factory _CropInfo.fromJson(Map<dynamic, dynamic> json) => _CropInfo(
+    id: (json['id'] ?? json['cropId'] ?? json['crop_id'])?.toString(),
     name: json['name'] is String ? (json['name'] as String).trim() : '',
     imageUrl: _readImageUrl(json),
     description: json['description'] is String

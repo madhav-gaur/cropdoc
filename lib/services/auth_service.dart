@@ -3,10 +3,6 @@ import 'dart:developer' as developer;
 import 'package:cropdoc/services/api_client.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:google_sign_in/google_sign_in.dart';
-
-const _googleWebClientId =
-    '358264495808-aig3vn0he5nu963oqgg83kr5sl32jcsp.apps.googleusercontent.com';
 
 class AuthSession {
   static const _storage = FlutterSecureStorage();
@@ -76,8 +72,6 @@ final authServiceProvider = Provider<AuthService>(
 );
 
 class AuthService {
-  static Future<void>? _googleSignInInitialization;
-
   AuthService(this._apiClient);
 
   final ApiClient _apiClient;
@@ -90,47 +84,6 @@ class AuthService {
     await _setAccessToken(response);
   }
 
-  Future<void> signInWithGoogle() async {
-    developer.log('Google sign-in started.', name: 'cropdoc.auth');
-    _googleSignInInitialization ??= GoogleSignIn.instance.initialize(
-      serverClientId: _googleWebClientId,
-    );
-    await _googleSignInInitialization;
-    developer.log(
-      'Google Sign-In initialized; opening account chooser.',
-      name: 'cropdoc.auth',
-    );
-
-    final account = await GoogleSignIn.instance.authenticate();
-    developer.log(
-      'Google account selected; checking for an ID token.',
-      name: 'cropdoc.auth',
-    );
-    final idToken = account.authentication.idToken;
-    if (idToken == null || idToken.isEmpty) {
-      developer.log(
-        'Google account did not return an ID token.',
-        name: 'cropdoc.auth',
-        level: 1000,
-      );
-      throw const AuthServiceException(
-        'Google did not return an ID token. Check the OAuth client setup.',
-      );
-    }
-
-    developer.log(
-      'Google ID token received; exchanging it with the backend.',
-      name: 'cropdoc.auth',
-    );
-    final response = await _apiClient.loginWithGoogle({'idToken': idToken});
-    developer.log(
-      'Google backend exchange succeeded; saving the app session.',
-      name: 'cropdoc.auth',
-    );
-    await _setAccessToken(response);
-    developer.log('Google sign-in completed.', name: 'cropdoc.auth');
-  }
-
   Future<void> register({
     required String fullName,
     required String email,
@@ -141,12 +94,109 @@ class AuthService {
       throw const AuthServiceException('Full name must not be blank.');
     }
 
-    final response = await _apiClient.register({
+    await _apiClient.register({
       'fullName': normalizedFullName,
       'email': email.trim(),
       'password': password,
     });
-    await _setAccessToken(response);
+  }
+
+  Future<Object?> sendOtp({required String email}) async {
+    final normalizedEmail = email.trim();
+    if (normalizedEmail.isEmpty) {
+      throw const AuthServiceException('Email must not be blank.');
+    }
+    return _apiClient.sendOtp({'email': normalizedEmail});
+  }
+
+  Future<void> verifyOtp({required String email, required String otp}) async {
+    final normalizedEmail = email.trim();
+    final normalizedOtp = otp.trim();
+    if (normalizedEmail.isEmpty) {
+      throw const AuthServiceException('Email must not be blank.');
+    }
+    if (!RegExp(r'^\d{6}$').hasMatch(normalizedOtp)) {
+      throw const AuthServiceException('OTP must be exactly 6 digits.');
+    }
+
+    final response = await _apiClient.verifyOtp({
+      'email': normalizedEmail,
+      'otp': normalizedOtp,
+    });
+
+    final sessionPayload = response is Map && response['data'] is Map
+        ? response['data'] as Map
+        : response;
+    final token = sessionPayload is Map ? sessionPayload['accessToken'] : null;
+    if (token is! String || token.trim().isEmpty) {
+      throw const AuthServiceException(
+        'OTP was verified, but the server did not return an access token.',
+      );
+    }
+
+    await _setAccessToken(sessionPayload);
+  }
+
+  Future<void> completeRegistration({
+    required String email,
+    required String otp,
+    String? fullName,
+    String? password,
+  }) async {
+    final normalizedEmail = email.trim();
+    final normalizedOtp = otp.trim();
+    if (normalizedEmail.isEmpty) {
+      throw const AuthServiceException('Email must not be blank.');
+    }
+    if (!RegExp(r'^\d{6}$').hasMatch(normalizedOtp)) {
+      throw const AuthServiceException('OTP must be exactly 6 digits.');
+    }
+
+    final response = await _apiClient.verifyOtp({
+      'email': normalizedEmail,
+      'otp': normalizedOtp,
+      if (fullName != null && fullName.trim().isNotEmpty)
+        'fullName': fullName.trim(),
+    });
+
+    final sessionPayload = response is Map && response['data'] is Map
+        ? response['data'] as Map
+        : response;
+    final token = sessionPayload is Map ? sessionPayload['accessToken'] : null;
+    if (token is! String || token.trim().isEmpty) {
+      throw const AuthServiceException(
+        'OTP was verified, but the server did not return an access token.',
+      );
+    }
+
+    await _setAccessToken(sessionPayload);
+
+    if (fullName != null && fullName.trim().isNotEmpty) {
+      try {
+        await _apiClient.updateCurrentUser({'fullName': fullName.trim()});
+      } catch (error) {
+        developer.log(
+          'Could not update profile name after OTP verification.',
+          error: error,
+          name: 'cropdoc.auth',
+        );
+      }
+    }
+
+    if (password != null && password.isNotEmpty) {
+      try {
+        await _apiClient.register({
+          'fullName': (fullName ?? '').trim(),
+          'email': normalizedEmail,
+          'password': password,
+        });
+      } catch (error) {
+        developer.log(
+          'Register attempt after OTP verification note: $error',
+          name: 'cropdoc.auth',
+        );
+      }
+    }
   }
 
   Future<void> signOut() async {
@@ -155,13 +205,16 @@ class AuthService {
   }
 
   Future<void> _setAccessToken(Object? response) async {
-    final tokenValue = response is Map ? response['accessToken'] : null;
+    final payload = response is Map && response['data'] is Map
+        ? response['data'] as Map
+        : response;
+    final tokenValue = payload is Map ? payload['accessToken'] : null;
     if (tokenValue is! String || tokenValue.trim().isEmpty) {
       throw const AuthServiceException(
         'The server response did not include an access token.',
       );
     }
-    final expiryValue = response is Map ? response['expiresInSeconds'] : null;
+    final expiryValue = payload is Map ? payload['expiresInSeconds'] : null;
     final expirySeconds = expiryValue is num
         ? expiryValue.toInt()
         : const Duration(hours: 1).inSeconds;
@@ -181,4 +234,16 @@ class AuthServiceException implements Exception {
 
   @override
   String toString() => message;
+}
+
+class RegistrationData {
+  const RegistrationData({
+    required this.email,
+    required this.fullName,
+    required this.password,
+  });
+
+  final String email;
+  final String fullName;
+  final String password;
 }

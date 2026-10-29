@@ -21,6 +21,7 @@ class _ProfileState extends ConsumerState<Profile> {
   bool _showAbout = false;
   String? _fullName;
   String? _profileError;
+  bool _isSavingProfile = false;
 
   @override
   void initState() {
@@ -39,6 +40,41 @@ class _ProfileState extends ConsumerState<Profile> {
       if (mounted) {
         setState(() => _profileError = 'Could not load your profile.');
       }
+    }
+  }
+
+  Future<void> _editProfileName() async {
+    final name = await showDialog<String>(
+      context: context,
+      builder: (_) => _EditProfileDialog(initialName: _fullName ?? ''),
+    );
+    if (name == null || name.trim().isEmpty || !mounted) return;
+
+    setState(() => _isSavingProfile = true);
+    try {
+      final response = await ref.read(apiClientProvider).updateCurrentUser({
+        'fullName': name.trim(),
+      });
+      if (!mounted) return;
+      final updatedName = response is Map && response['fullName'] is String
+          ? (response['fullName'] as String).trim()
+          : name.trim();
+      setState(() {
+        _fullName = updatedName;
+        _profileError = null;
+        _isSavingProfile = false;
+      });
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('Profile updated.')));
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _profileError = 'Could not update your profile.';
+        _isSavingProfile = false;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not update profile: $error')),
+      );
     }
   }
 
@@ -80,12 +116,29 @@ class _ProfileState extends ConsumerState<Profile> {
                   ),
                 ),
                 const SizedBox(height: 10),
-                Text(
-                  _fullName ?? 'Profile',
-                  style: AppFonts.screenTitle.copyWith(
-                    color: AppColors.primary,
-                    fontSize: 17,
-                  ),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Text(
+                      _fullName ?? 'Profile',
+                      style: AppFonts.screenTitle.copyWith(
+                        color: AppColors.primary,
+                        fontSize: 17,
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'Edit profile',
+                      onPressed: _isSavingProfile ? null : _editProfileName,
+                      icon: _isSavingProfile
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.edit_outlined, size: 18),
+                      color: AppColors.tertiary,
+                    ),
+                  ],
                 ),
                 if (_profileError != null) ...[
                   const SizedBox(height: 8),
@@ -191,6 +244,56 @@ class _ProfileState extends ConsumerState<Profile> {
       ),
     );
   }
+}
+
+class _EditProfileDialog extends StatefulWidget {
+  final String initialName;
+
+  const _EditProfileDialog({required this.initialName});
+
+  @override
+  State<_EditProfileDialog> createState() => _EditProfileDialogState();
+}
+
+class _EditProfileDialogState extends State<_EditProfileDialog> {
+  late final TextEditingController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: widget.initialName);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    backgroundColor: AppColors.background,
+    title: Text(
+      'Edit profile',
+      style: AppFonts.screenTitle.copyWith(color: AppColors.primary),
+    ),
+    content: TextField(
+      controller: _controller,
+      autofocus: true,
+      textCapitalization: TextCapitalization.words,
+      decoration: const InputDecoration(labelText: 'Full name'),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.of(context).pop(),
+        child: const Text('Cancel'),
+      ),
+      FilledButton(
+        onPressed: () => Navigator.of(context).pop(_controller.text.trim()),
+        child: const Text('Save'),
+      ),
+    ],
+  );
 }
 
 class _ProfileItem extends StatelessWidget {

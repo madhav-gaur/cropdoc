@@ -1,7 +1,6 @@
 import 'package:cropdoc/themes/app_colors.dart';
 import 'package:cropdoc/themes/app_fonts.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_svg/flutter_svg.dart';
 
 class PrimaryButton extends StatelessWidget {
   final String label;
@@ -57,7 +56,7 @@ class PrimaryButton extends StatelessWidget {
 
 class SecondaryButton extends StatelessWidget {
   final String label;
-  final VoidCallback onPressed;
+  final VoidCallback? onPressed;
   final bool isLoading;
   final double? width;
 
@@ -101,57 +100,6 @@ class SecondaryButton extends StatelessWidget {
                   fontSize: 15,
                 ),
               ),
-      ),
-    );
-  }
-}
-
-class GoogleSignInButton extends StatelessWidget {
-  final VoidCallback onPressed;
-  final String label;
-  final bool isLoading;
-
-  const GoogleSignInButton({
-    super.key,
-    required this.onPressed,
-    this.label = 'Sign in with Google',
-    this.isLoading = false,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      height: 52,
-      width: double.infinity,
-      child: OutlinedButton.icon(
-        onPressed: isLoading ? null : onPressed,
-        style: OutlinedButton.styleFrom(
-          backgroundColor: const Color(0xFFF5F2EC),
-          foregroundColor: AppColors.primary,
-          side: BorderSide(color: AppColors.primary.withValues(alpha: 0.18)),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-          ),
-        ),
-        icon: isLoading
-            ? const SizedBox(
-                width: 20,
-                height: 20,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              )
-            : SvgPicture.asset(
-                'assets/svg/google_logo.svg',
-                width: 20,
-                height: 20,
-              ),
-        label: Text(
-          label,
-          style: const TextStyle(
-            color: AppColors.primary,
-            fontWeight: FontWeight.w600,
-            fontSize: 15,
-          ),
-        ),
       ),
     );
   }

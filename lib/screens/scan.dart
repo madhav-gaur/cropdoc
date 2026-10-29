@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:developer' as developer;
 
+import 'package:cropdoc/models/prediction_report.dart';
+import 'package:cropdoc/screens/preview_stage.dart';
 import 'package:cropdoc/screens/scan_stages/camera_permission_denied.dart';
 import 'package:cropdoc/screens/scan_stages/analyzing_stage.dart';
-import 'package:cropdoc/screens/scan_stages/preview_stage.dart';
 import 'package:cropdoc/screens/scan_stages/results_stage.dart';
 import 'package:cropdoc/screens/scan_stages/upload_stage.dart';
 import 'package:cropdoc/services/api_client.dart';
@@ -14,19 +16,27 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
 
-class ScanFlow extends StatefulWidget {
+class ScanFlow extends ConsumerStatefulWidget {
   final VoidCallback onClose;
   const ScanFlow({super.key, required this.onClose});
 
   @override
-  State<ScanFlow> createState() => _ScanFlowState();
+  ConsumerState<ScanFlow> createState() => _ScanFlowState();
 }
 
-class _ScanFlowState extends State<ScanFlow> {
+class _ScanFlowState extends ConsumerState<ScanFlow> {
   static const _settingsChannel = MethodChannel('cropdoc/app_settings');
   final ImagePicker _picker = ImagePicker();
   bool _cameraPermissionDenied = false;
   bool _isOpeningSettings = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(ref.read(apiClientProvider).warmUpPredictionService());
+    });
+  }
 
   Future<void> _openAppSettings() async {
     if (_isOpeningSettings) return;
@@ -42,10 +52,7 @@ class _ScanFlowState extends State<ScanFlow> {
         );
       }
     } on PlatformException catch (error) {
-      developer.log(
-        'Could not open device settings.',
-        error: error,
-      );
+      developer.log('Could not open device settings.', error: error);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Could not open device settings.')),
@@ -261,12 +268,38 @@ class _AnalyzingPageState extends ConsumerState<_AnalyzingPage> {
         );
       }
       final prediction = Map<String, Object?>.from(response);
+      var isSaved = false;
+      String? saveError;
+      try {
+        final report = PredictionReport.fromJson(prediction);
+        await ref.read(apiClientProvider).createPredictionRecord({
+          'crop': report.crop,
+          'predictedDisease': report.disease,
+          'confidence': report.confidence,
+          'status': report.isHealthy ? 'healthy' : 'unhealthy',
+          'prediction': prediction,
+        });
+        isSaved = true;
+      } catch (error, stackTrace) {
+        developer.log(
+          'Could not automatically save prediction report.',
+          name: 'cropdoc.results',
+          error: error,
+          stackTrace: stackTrace,
+        );
+        saveError = error is ApiException
+            ? error.message
+            : 'Could not save report. It may not appear in history.';
+      }
+
       if (!mounted) return;
       await Navigator.of(context).pushReplacement<void, void>(
         MaterialPageRoute<void>(
           builder: (context) => _ResultsPage(
             imagePath: widget.imagePath,
             prediction: prediction,
+            isSaved: isSaved,
+            saveError: saveError,
           ),
         ),
       );
@@ -292,7 +325,7 @@ class _AnalyzingPageState extends ConsumerState<_AnalyzingPage> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    backgroundColor: AppColors.successSurface,
+    backgroundColor: AppColors.background,
     appBar: AppBar(
       backgroundColor: AppColors.background,
       foregroundColor: AppColors.primary,
@@ -309,33 +342,53 @@ class _AnalyzingPageState extends ConsumerState<_AnalyzingPage> {
       centerTitle: true,
     ),
     body: _error == null
-        ? const AnalyzingStage()
+        ? AnalyzingStage(imagePath: widget.imagePath)
         : Center(
             child: Padding(
               padding: const EdgeInsets.all(24),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(
-                    Icons.cloud_off_rounded,
-                    color: AppColors.error,
-                    size: 44,
-                  ),
-                  const SizedBox(height: 12),
-                  Text(
-                    _error!,
-                    textAlign: TextAlign.center,
-                    style: AppFonts.caption.copyWith(
-                      color: AppColors.primary,
-                      fontSize: 15,
+              child: Container(
+                padding: const EdgeInsets.all(24),
+                decoration: BoxDecoration(
+                  color: AppColors.surface,
+                  borderRadius: BorderRadius.circular(22),
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(
+                      Icons.cloud_off_rounded,
+                      color: AppColors.error,
+                      size: 44,
                     ),
-                  ),
-                  const SizedBox(height: 16),
-                  ElevatedButton(
-                    onPressed: _isSubmitting ? null : _submitPrediction,
-                    child: const Text('Retry'),
-                  ),
-                ],
+                    const SizedBox(height: 12),
+                    Text(
+                      _error!,
+                      textAlign: TextAlign.center,
+                      style: AppFonts.caption.copyWith(
+                        color: AppColors.primary,
+                        fontSize: 15,
+                        height: 1.45,
+                      ),
+                    ),
+                    const SizedBox(height: 20),
+                    SizedBox(
+                      width: double.infinity,
+                      child: ElevatedButton.icon(
+                        onPressed: _isSubmitting ? null : _submitPrediction,
+                        icon: const Icon(Icons.refresh_rounded),
+                        label: const Text('Try again'),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: AppColors.primary,
+                          foregroundColor: AppColors.secondary,
+                          padding: const EdgeInsets.symmetric(vertical: 13),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -345,10 +398,14 @@ class _AnalyzingPageState extends ConsumerState<_AnalyzingPage> {
 class _ResultsPage extends StatelessWidget {
   final String imagePath;
   final Map<String, Object?> prediction;
+  final bool isSaved;
+  final String? saveError;
 
   const _ResultsPage({
     required this.imagePath,
     required this.prediction,
+    required this.isSaved,
+    required this.saveError,
   });
 
   @override
@@ -368,6 +425,11 @@ class _ResultsPage extends StatelessWidget {
       ),
       centerTitle: true,
     ),
-    body: ResultsStage(imagePath: imagePath, prediction: prediction),
+    body: ResultsStage(
+      imagePath: imagePath,
+      prediction: prediction,
+      isSaved: isSaved,
+      saveError: saveError,
+    ),
   );
 }

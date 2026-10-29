@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'dart:developer' as developer;
 
 import 'package:cropdoc/router/router.dart';
+import 'package:cropdoc/services/api_client.dart';
 import 'package:cropdoc/services/auth_service.dart';
 import 'package:cropdoc/themes/app_colors.dart';
 import 'package:cropdoc/themes/app_fonts.dart';
@@ -9,6 +11,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  final warmUpClient = ApiClient();
+  unawaited(
+    warmUpClient.warmUpPredictionService().whenComplete(warmUpClient.close),
+  );
+
   try {
     await AuthSession.restore();
   } catch (error, stackTrace) {

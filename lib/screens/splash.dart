@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:cropdoc/router/routes.dart';
+import 'package:cropdoc/services/auth_service.dart';
 import 'package:cropdoc/themes/app_colors.dart';
 import 'package:cropdoc/themes/app_fonts.dart';
 import 'package:flutter/material.dart';
@@ -36,7 +37,11 @@ class _SplashScreenState extends State<SplashScreen> {
       if (mounted) setState(() => _showLeaves = false);
     });
     _navigationTimer = Timer(const Duration(milliseconds: 3200), () {
-      if (mounted) context.go(AppRoutes.home);
+      if (mounted) {
+        context.go(
+          AuthSession.isAuthenticated ? AppRoutes.home : AppRoutes.signin,
+        );
+      }
     });
   }
 

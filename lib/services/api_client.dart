@@ -10,9 +10,18 @@ typedef JsonMap = Map<String, Object?>;
 class ApiClient {
   static const defaultBaseUrl = 'https://crop-backend-r14q.onrender.com';
   static const _apiPath = 'api/v1/';
+  static const _mlServiceRoot = 'https://gdg-grp-task-ml-2.onrender.com';
   static const _requestTimeout = Duration(seconds: 90);
+  static final Uri _predictionEndpoint = Uri.parse(
+    '$defaultBaseUrl/${_apiPath}predict',
+  );
+  static final Uri _mlHealthEndpoint = Uri.parse(
+    '$_mlServiceRoot/api/v1/health',
+  );
+  static final Uri _mlModelInfoEndpoint = Uri.parse(
+    '$_mlServiceRoot/api/v1/model-info',
+  );
 
-  final Uri _baseUri;
   final Uri _apiRoot;
   final http.Client _httpClient;
 
@@ -22,8 +31,7 @@ class ApiClient {
     String baseUrl = defaultBaseUrl,
     http.Client? httpClient,
     this._accessToken,
-  }) : _baseUri = _buildBaseUri(baseUrl),
-       _apiRoot = _buildApiRoot(baseUrl),
+  }) : _apiRoot = _buildApiRoot(baseUrl),
        _httpClient = httpClient ?? http.Client();
 
   static Uri _buildBaseUri(String baseUrl) {
@@ -57,17 +65,119 @@ class ApiClient {
   Future<Object?> login(JsonMap payload) =>
       _sendJson('POST', 'auth/login', body: payload);
 
-  Future<Object?> loginWithGoogle(JsonMap payload) =>
-      _sendJson('POST', 'auth/google', body: payload);
+  Future<Object?> sendOtp(JsonMap payload) =>
+      _sendJson('POST', 'auth/otp/send', body: payload);
+
+  Future<Object?> verifyOtp(JsonMap payload) =>
+      _sendJson('POST', 'auth/otp/verify', body: payload);
 
   Future<Object?> getCurrentUser() => _sendJson('GET', 'users/me');
+
+  Future<Object?> updateCurrentUser(JsonMap payload) =>
+      _sendJson('PATCH', 'users/me', body: payload);
 
   Future<Object?> getPreferences() => _sendJson('GET', 'users/me/preferences');
 
   Future<Object?> updatePreferences(JsonMap payload) =>
-      _sendJson('PUTP', 'users/me/preferences', body: payload);
+      _sendJson('PUT', 'users/me/preferences', body: payload);
 
   Future<Object?> getCrops() => _sendJson('GET', 'crops');
+
+  Future<Object?> getCrop(String id) =>
+      _sendJson('GET', 'crops/${_encodeResourceId(id, 'crop id')}');
+
+  Future<Object?> createPredictionRecord(JsonMap payload) =>
+      _sendJson('POST', 'predictions', body: payload);
+
+  Future<Object?> getPrediction(String id) =>
+      _sendJson('GET', 'predictions/${_encodeResourceId(id, 'prediction id')}');
+
+  Future<Object?> deletePrediction(String id) => _sendJson(
+    'DELETE',
+    'predictions/${_encodeResourceId(id, 'prediction id')}',
+  );
+
+  Future<void> warmUpPredictionService() async {
+    try {
+      final backendHealth = await _pingForWarmUp(_apiRoot.resolve('health'));
+      var mlHealthUri = _mlHealthEndpoint;
+      var mlModelInfoUri = _mlModelInfoEndpoint;
+      if (backendHealth is Map) {
+        final predictionUrl = backendHealth['predictionUrl'];
+        if (predictionUrl is String && predictionUrl.trim().isNotEmpty) {
+          final predictUri = Uri.tryParse(predictionUrl.trim());
+          if (predictUri != null && predictUri.hasAuthority) {
+            mlHealthUri = predictUri.replace(
+              path: '/api/v1/health',
+              query: '',
+              fragment: '',
+            );
+            mlModelInfoUri = predictUri.replace(
+              path: '/api/v1/model-info',
+              query: '',
+              fragment: '',
+            );
+          }
+        }
+      }
+
+      await Future.wait([
+        _pingForWarmUp(_predictionEndpoint),
+        _pingForWarmUp(mlHealthUri.replace(path: '/health')),
+        _pingForWarmUp(mlHealthUri),
+        _pingForWarmUp(mlModelInfoUri),
+      ], eagerError: false);
+
+      for (var attempt = 0; attempt < 6; attempt++) {
+        final mlHealth = await _pingForWarmUp(mlHealthUri);
+        if (mlHealth is Map &&
+            (mlHealth['model_loaded'] == true || mlHealth['status'] == 'ok')) {
+          developer.log('ML service is ready: $mlHealth', name: 'cropdoc.api');
+          return;
+        }
+        await Future<void>.delayed(const Duration(seconds: 5));
+      }
+
+      developer.log(
+        'ML service warm-up finished without a model_loaded confirmation.',
+        name: 'cropdoc.api',
+      );
+    } catch (error) {
+      developer.log(
+        'Prediction service warm-up request is still waking the backend.',
+        error: error,
+        name: 'cropdoc.api',
+      );
+    }
+  }
+
+  Future<Object?> _pingForWarmUp(Uri uri) async {
+    final request = http.Request('GET', uri)
+      ..headers['Accept'] = 'application/json';
+    try {
+      final streamedResponse = await _httpClient
+          .send(request)
+          .timeout(_requestTimeout);
+      final response = await http.Response.fromStream(streamedResponse);
+      developer.log(
+        'Warm-up ${request.method} ${request.url} -> ${response.statusCode}',
+        name: 'cropdoc.api',
+      );
+      if (response.body.isEmpty) return null;
+      try {
+        return jsonDecode(response.body);
+      } on FormatException {
+        return response.body;
+      }
+    } catch (error) {
+      developer.log(
+        'Warm-up ${request.method} ${request.url} did not complete yet.',
+        error: error,
+        name: 'cropdoc.api',
+      );
+      return null;
+    }
+  }
 
   Future<Object?> createPrediction({
     required String imagePath,
@@ -83,13 +193,13 @@ class ApiClient {
         'Only JPEG and PNG images are supported.',
       ),
     };
-    final request = http.MultipartRequest(
-      'POST',
-      _baseUri.resolve('api/v1/predict'),
+    final request = http.MultipartRequest('POST', _predictionEndpoint);
+    final predictionUrl = request.url.toString();
+    developer.log(
+      'Prediction request URL: $predictionUrl',
+      name: 'ApiClient.createPrediction',
     );
-    if (_accessToken case final token? when token.isNotEmpty) {
-      request.headers['Authorization'] = 'Bearer $token';
-    }
+
     if (crop != null && crop.trim().isNotEmpty) {
       request.fields['crop'] = crop.trim();
     }
@@ -137,6 +247,14 @@ class ApiClient {
     return _decodeJsonResponse(response);
   }
 
+  String _encodeResourceId(String id, String argumentName) {
+    final normalizedId = id.trim();
+    if (normalizedId.isEmpty) {
+      throw ArgumentError.value(id, argumentName, 'Must not be empty.');
+    }
+    return Uri.encodeComponent(normalizedId);
+  }
+
   Object? _decodeJsonResponse(http.Response response) {
     if (response.body.isEmpty) return null;
 
@@ -164,20 +282,28 @@ class ApiClient {
     final request = http.Request(method, uri)
       ..headers['Accept'] = 'application/json'
       ..headers['Content-Type'] = 'application/json';
-    if (_accessToken case final token? when token.isNotEmpty) {
-      request.headers['Authorization'] = 'Bearer $token';
-    }
     if (body != null) request.body = jsonEncode(body);
 
     return _sendRequest(request);
   }
 
+  void _applyAuthHeader(http.BaseRequest request) {
+    if (_accessToken case final token? when token.isNotEmpty) {
+      request.headers['Authorization'] = 'Bearer $token';
+    }
+  }
+
   Future<http.Response> _sendRequest(http.BaseRequest request) async {
+    _applyAuthHeader(request);
+    request.headers.putIfAbsent('Accept', () => 'application/json');
     final stopwatch = Stopwatch()..start();
     final endpoint =
         '${request.method} ${request.url.path}'
         '${request.url.hasQuery ? '?${request.url.query}' : ''}';
-    developer.log('API request started: $endpoint', name: 'cropdoc.api');
+    developer.log(
+      'API request started: $endpoint auth=${request.headers.containsKey('Authorization')}',
+      name: 'cropdoc.api',
+    );
 
     try {
       final response = await _sendResponse(request).timeout(_requestTimeout);

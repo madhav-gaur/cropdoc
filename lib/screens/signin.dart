@@ -11,7 +11,6 @@ import 'package:cropdoc/themes/app_fonts.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_svg/flutter_svg.dart';
-import 'package:google_sign_in/google_sign_in.dart';
 import 'package:go_router/go_router.dart';
 
 class SignIn extends ConsumerStatefulWidget {
@@ -65,55 +64,6 @@ class _SignInState extends ConsumerState<SignIn> {
             TimeoutException() =>
               'The server took too long to respond. Please try again.',
             _ => 'Could not sign in. Please try again.',
-          };
-        });
-      }
-    } finally {
-      if (mounted) setState(() => _isLoading = false);
-    }
-  }
-
-  Future<void> _handleGoogleSignIn() async {
-    if (_isLoading) return;
-    setState(() {
-      _isLoading = true;
-      _error = null;
-    });
-
-    try {
-      await ref.read(authServiceProvider).signInWithGoogle();
-      if (mounted) context.go(AppRoutes.home);
-    } on GoogleSignInException catch (error, stackTrace) {
-      developer.log(
-        'Google sign-in stopped: code=${error.code} '
-        'description=${error.description ?? '<none>'}',
-        stackTrace: stackTrace,
-        name: 'cropdoc.auth',
-        level: 1000,
-      );
-      if (mounted) {
-        setState(() {
-          _error = error.code == GoogleSignInExceptionCode.canceled
-              ? 'Google sign-in did not complete. Check the Android OAuth package name and SHA-1.'
-              : 'Google sign-in failed: ${error.description ?? error.code.name}';
-        });
-      }
-    } catch (error, stackTrace) {
-      developer.log(
-        'Google sign-in failed.',
-        error: error,
-        stackTrace: stackTrace,
-        name: 'cropdoc.auth',
-        level: 1000,
-      );
-      if (mounted) {
-        setState(() {
-          _error = switch (error) {
-            ApiException(:final message) => message,
-            AuthServiceException(:final message) => message,
-            TimeoutException() =>
-              'The server took too long to respond. Please try again.',
-            _ => 'Could not sign in with Google. Please try again.',
           };
         });
       }
@@ -239,12 +189,6 @@ class _SignInState extends ConsumerState<SignIn> {
                           label: 'Login',
                           onPressed: _handleSignIn,
                           isLoading: _isLoading,
-                        ),
-                        const SizedBox(height: 12),
-                        GoogleSignInButton(
-                          onPressed: _handleGoogleSignIn,
-                          isLoading: _isLoading,
-                          label: 'Sign In with Google',
                         ),
                         const SizedBox(height: 14),
                         Text(
