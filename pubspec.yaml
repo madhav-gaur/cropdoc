@@ -41,8 +41,6 @@ dependencies:
   http_parser: ^4.1.2
   dotenv: ^4.2.0
   flutter_dotenv: ^6.0.1
-  skeletonizer: ^3.0.0
-  get_time_ago: ^2.4.1
   image_picker: ^1.2.0
   camera: ^0.12.1
   flutter_svg: ^2.0.9
